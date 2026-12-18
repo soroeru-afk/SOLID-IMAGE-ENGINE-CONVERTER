@@ -1311,6 +1311,9 @@ export default function App() {
   const { t, lang, setLang } = useI18n();
   const [files, setFiles] = useState<FileItem[]>([]);
   const [outputFormat, setOutputFormat] = useState('image/png');
+  const [icoSizes, setIcoSizes] = useState<number[]>([16, 32, 48, 256]);
+  const [icoFitMode, setIcoFitMode] = useState<'contain' | 'cover'>('contain');
+  const [icoUseFaviconName, setIcoUseFaviconName] = useState(false);
   const [quality, setQuality] = useState(0.8);
   const [resizeMode, setResizeMode] = useState<'none' | 'scale' | 'exact'>('none');
   const [scaleFactor, setScaleFactor] = useState(1.0);
@@ -1690,11 +1693,192 @@ export default function App() {
     }));
   };
 
+  const renderSquareIconCanvas = (sourceCanvas: HTMLCanvasElement, size: number, fitMode: 'contain' | 'cover'): HTMLCanvasElement => {
+    const srcW = sourceCanvas.width;
+    const srcH = sourceCanvas.height;
+
+    const sqCanvas = document.createElement('canvas');
+    let side: number;
+
+    if (fitMode === 'cover') {
+      side = Math.max(1, Math.min(srcW, srcH));
+      const sx = Math.floor((srcW - side) / 2);
+      const sy = Math.floor((srcH - side) / 2);
+      sqCanvas.width = side;
+      sqCanvas.height = side;
+      const sqCtx = sqCanvas.getContext('2d');
+      if (sqCtx) {
+        sqCtx.drawImage(sourceCanvas, sx, sy, side, side, 0, 0, side, side);
+      }
+    } else {
+      side = Math.max(1, Math.max(srcW, srcH));
+      const dx = Math.floor((side - srcW) / 2);
+      const dy = Math.floor((side - srcH) / 2);
+      sqCanvas.width = side;
+      sqCanvas.height = side;
+      const sqCtx = sqCanvas.getContext('2d');
+      if (sqCtx) {
+        sqCtx.drawImage(sourceCanvas, 0, 0, srcW, srcH, dx, dy, srcW, srcH);
+      }
+    }
+
+    let curCanvas = sqCanvas;
+    let curSize = side;
+
+    // Progressive half-step downscaling for crisp small icon edges
+    while (curSize / 2 >= size) {
+      const nextSize = Math.max(size, Math.floor(curSize / 2));
+      const nextCanvas = document.createElement('canvas');
+      nextCanvas.width = nextSize;
+      nextCanvas.height = nextSize;
+      const nCtx = nextCanvas.getContext('2d');
+      if (nCtx) {
+        nCtx.imageSmoothingEnabled = true;
+        nCtx.imageSmoothingQuality = 'high';
+        nCtx.drawImage(curCanvas, 0, 0, nextSize, nextSize);
+      }
+      curCanvas = nextCanvas;
+      curSize = nextSize;
+    }
+
+    if (curSize === size) return curCanvas;
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = size;
+    outCanvas.height = size;
+    const outCtx = outCanvas.getContext('2d');
+    if (outCtx) {
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = 'high';
+      outCtx.drawImage(curCanvas, 0, 0, size, size);
+    }
+    return outCanvas;
+  };
+
+  const canvasToIcoBmpBytes = (canvas: HTMLCanvasElement): Uint8Array => {
+    const w = canvas.width;
+    const h = canvas.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Canvas context not found');
+    const rgba = ctx.getImageData(0, 0, w, h).data;
+
+    const headerSize = 40;
+    const xorSize = w * h * 4;
+    const andRowBytes = Math.ceil(w / 32) * 4;
+    const andSize = andRowBytes * h;
+    const totalSize = headerSize + xorSize + andSize;
+
+    const buf = new ArrayBuffer(totalSize);
+    const view = new DataView(buf);
+    const bytes = new Uint8Array(buf);
+
+    // BITMAPINFOHEADER (40 bytes)
+    view.setUint32(0, 40, true);        // biSize
+    view.setInt32(4, w, true);          // biWidth
+    view.setInt32(8, h * 2, true);      // biHeight (XOR + AND)
+    view.setUint16(12, 1, true);        // biPlanes
+    view.setUint16(14, 32, true);       // biBitCount (32bpp BGRA)
+    view.setUint32(16, 0, true);        // biCompression (BI_RGB)
+    view.setUint32(20, 0, true);        // biSizeImage (0 valid for BI_RGB)
+    view.setInt32(24, 0, true);         // biXPelsPerMeter
+    view.setInt32(28, 0, true);         // biYPelsPerMeter
+    view.setUint32(32, 0, true);        // biClrUsed
+    view.setUint32(36, 0, true);        // biClrImportant
+
+    // XOR mask (bottom-up BGRA)
+    let offset = headerSize;
+    for (let y = h - 1; y >= 0; y--) {
+      for (let x = 0; x < w; x++) {
+        const srcIdx = (y * w + x) * 4;
+        bytes[offset++] = rgba[srcIdx + 2]; // B
+        bytes[offset++] = rgba[srcIdx + 1]; // G
+        bytes[offset++] = rgba[srcIdx];     // R
+        bytes[offset++] = rgba[srcIdx + 3]; // A
+      }
+    }
+
+    // AND mask (bottom-up 1bpp, 1 = transparent, 0 = opaque)
+    const andBase = headerSize + xorSize;
+    for (let y = h - 1; y >= 0; y--) {
+      const rowOffset = andBase + (h - 1 - y) * andRowBytes;
+      for (let x = 0; x < w; x++) {
+        const alpha = rgba[(y * w + x) * 4 + 3];
+        if (alpha < 128) {
+          const byteIdx = rowOffset + (x >> 3);
+          const bitMask = 1 << (7 - (x & 7));
+          bytes[byteIdx] |= bitMask;
+        }
+      }
+    }
+
+    return bytes;
+  };
+
+  const canvasToIcoPngBytes = async (canvas: HTMLCanvasElement): Promise<Uint8Array> => {
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(b => {
+        if (b) resolve(b);
+        else reject(new Error('PNG encoding for ICO failed'));
+      }, 'image/png');
+    });
+    return new Uint8Array(await pngBlob.arrayBuffer());
+  };
+
+  const buildIcoBlob = async (
+    sourceCanvas: HTMLCanvasElement,
+    sizes: number[],
+    fitMode: 'contain' | 'cover'
+  ): Promise<Blob> => {
+    const validSizes = Array.from(new Set(sizes.filter(s => s >= 1 && s <= 256))).sort((a, b) => a - b);
+    const targetSizes = validSizes.length > 0 ? validSizes : [16, 32, 48, 256];
+
+    const entries: { size: number; data: Uint8Array }[] = [];
+    for (const size of targetSizes) {
+      const sqCanvas = renderSquareIconCanvas(sourceCanvas, size, fitMode);
+      // 256px uses PNG compression (Vista+ spec); <=128px uses 32-bit BGRA BMP+AND mask for universal Windows compatibility
+      const data = size >= 256 ? await canvasToIcoPngBytes(sqCanvas) : canvasToIcoBmpBytes(sqCanvas);
+      entries.push({ size, data });
+    }
+
+    const headerSize = 6;
+    const dirEntrySize = 16;
+    const dataOffsetStart = headerSize + dirEntrySize * entries.length;
+    const totalPayloadSize = entries.reduce((sum, e) => sum + e.data.length, 0);
+
+    const icoBuffer = new ArrayBuffer(dataOffsetStart + totalPayloadSize);
+    const view = new DataView(icoBuffer);
+    const icoBytes = new Uint8Array(icoBuffer);
+
+    // ICONDIR header (6 bytes)
+    view.setUint16(0, 0, true);              // idReserved
+    view.setUint16(2, 1, true);              // idType (1 = ICO)
+    view.setUint16(4, entries.length, true); // idCount
+
+    let currentOffset = dataOffsetStart;
+    entries.forEach((entry, index) => {
+      const dirPos = headerSize + index * dirEntrySize;
+      const dim = entry.size === 256 ? 0 : entry.size;
+      view.setUint8(dirPos + 0, dim);                   // bWidth
+      view.setUint8(dirPos + 1, dim);                   // bHeight
+      view.setUint8(dirPos + 2, 0);                     // bColorCount
+      view.setUint8(dirPos + 3, 0);                     // bReserved
+      view.setUint16(dirPos + 4, 1, true);              // wPlanes
+      view.setUint16(dirPos + 6, 32, true);             // wBitCount
+      view.setUint32(dirPos + 8, entry.data.length, true); // dwBytesInRes
+      view.setUint32(dirPos + 12, currentOffset, true); // dwImageOffset
+
+      icoBytes.set(entry.data, currentOffset);
+      currentOffset += entry.data.length;
+    });
+
+    return new Blob([icoBuffer], { type: 'image/x-icon' });
+  };
+
   const processImageCanvas = (item: FileItem): Promise<{blob: Blob, canvas: HTMLCanvasElement}> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
       
-      img.onload = () => {
+      img.onload = async () => {
         const itemExp = item.adjust?.exposure ?? exposure;
         const itemSat = item.adjust?.saturation ?? saturation;
         const itemCont = item.adjust?.contrast ?? contrast;
@@ -1716,12 +1900,14 @@ export default function App() {
         let width = srcW;
         let height = srcH;
 
-        if (resizeMode === 'scale') {
-          width = Math.max(1, Math.round(width * scaleFactor));
-          height = Math.max(1, Math.round(height * scaleFactor));
-        } else if (resizeMode === 'exact') {
-          width = Math.max(1, exactWidth);
-          height = Math.max(1, exactHeight);
+        if (outputFormat !== 'image/x-icon') {
+          if (resizeMode === 'scale') {
+            width = Math.max(1, Math.round(width * scaleFactor));
+            height = Math.max(1, Math.round(height * scaleFactor));
+          } else if (resizeMode === 'exact') {
+            width = Math.max(1, exactWidth);
+            height = Math.max(1, exactHeight);
+          }
         }
 
         canvas.width = width;
@@ -1845,7 +2031,7 @@ export default function App() {
             ctx.putImageData(new ImageData(dst, width, height), 0, 0);
         }
 
-        if (removeColor && (outputFormat === 'image/png' || outputFormat === 'image/webp')) {
+        if (removeColor && (outputFormat === 'image/png' || outputFormat === 'image/webp' || outputFormat === 'image/x-icon')) {
            const hexToRgb = (hex: string) => {
              const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
              return result ? {
@@ -1871,6 +2057,18 @@ export default function App() {
                }
            }
            ctx.putImageData(imageData, 0, 0);
+        }
+
+        if (outputFormat === 'image/x-icon') {
+          try {
+            const icoBlob = await buildIcoBlob(canvas, icoSizes, icoFitMode);
+            const maxIcoSize = icoSizes.length > 0 ? Math.max(...icoSizes) : 256;
+            const squarePreviewCanvas = renderSquareIconCanvas(canvas, maxIcoSize, icoFitMode);
+            resolve({ blob: icoBlob, canvas: squarePreviewCanvas });
+          } catch (err) {
+            reject(err);
+          }
+          return;
         }
 
         canvas.toBlob(blob => {
@@ -2023,12 +2221,16 @@ export default function App() {
                
                // OCRの前処理をプレビュー（出力画像）に反映するため、Blobを生成し直す
                try {
-                   finalBlob = await new Promise<Blob>((resolve, reject) => {
-                       optimizedCanvas.toBlob(b => {
-                           if (b) resolve(b);
-                           else reject(new Error('Optimized blob generation failed'));
-                       }, outputFormat, quality);
-                   });
+                   if (outputFormat === 'image/x-icon') {
+                       finalBlob = await buildIcoBlob(optimizedCanvas, icoSizes, icoFitMode);
+                   } else {
+                       finalBlob = await new Promise<Blob>((resolve, reject) => {
+                           optimizedCanvas.toBlob(b => {
+                               if (b) resolve(b);
+                               else reject(new Error('Optimized blob generation failed'));
+                           }, outputFormat, quality);
+                       });
+                   }
                } catch (e) {
                    console.error("Optimized blob generation error:", e);
                }
@@ -2098,10 +2300,14 @@ export default function App() {
   const extMap: Record<string, string> = {
     'image/png': '.png',
     'image/jpeg': '.jpg',
-    'image/webp': '.webp'
+    'image/webp': '.webp',
+    'image/x-icon': '.ico'
   };
 
   const generateFileName = (originalName: string, index: number, totalFiles: number, currentExt: string) => {
+      if (outputFormat === 'image/x-icon' && icoUseFaviconName) {
+         return 'favicon' + currentExt;
+      }
       let baseName = '';
       if (namingMode === 'original') {
          const nameParts = originalName.split('.');
@@ -2467,7 +2673,7 @@ export default function App() {
                           <div className="flex-1 min-w-0">
                              <div className="flex items-baseline justify-between mb-1">
                                 <p className="text-[var(--text-primary)] text-xs truncate max-w-[200px] sm:max-w-xs" title={fileItem.file.name}>
-                                   {namingMode !== 'original' && fileItem.selected ? (
+                                   {(namingMode !== 'original' || (outputFormat === 'image/x-icon' && icoUseFaviconName)) && fileItem.selected ? (
                                        <span className="text-[var(--theme-accent)]">
                                          {generateFileName(
                                            fileItem.file.name, 
@@ -2651,10 +2857,10 @@ export default function App() {
                             <ChevronLeft size={14} className="group-open:-rotate-90 transition-transform text-[var(--text-muted)] group-open:text-[var(--theme-accent)]" />
                         </summary>
                         <div className="p-4 space-y-3">
-                            <div className="grid grid-cols-3 gap-2">
-                                {['image/png', 'image/jpeg', 'image/webp'].map(fmt => {
+                            <div className="grid grid-cols-4 gap-2">
+                                {['image/png', 'image/jpeg', 'image/webp', 'image/x-icon'].map(fmt => {
                                     const isSelected = outputFormat === fmt;
-                                    const label = fmt.split('/')[1].toUpperCase();
+                                    const label = fmt === 'image/x-icon' ? 'ICO' : fmt.split('/')[1].toUpperCase();
                                     return (
                                         <button 
                                             key={fmt}
@@ -2666,14 +2872,91 @@ export default function App() {
                                     );
                                 })}
                             </div>
-                            {outputFormat === 'image/png' && (
+                            {(outputFormat === 'image/png' || outputFormat === 'image/x-icon') && (
                                 <p className="text-[9px] text-[var(--theme-accent-sub)] mt-1">{t.alphaKeepNotice}</p>
+                            )}
+                            {outputFormat === 'image/x-icon' && (
+                                <div className="pt-3 mt-2 border-t border-[var(--border-color)] space-y-3">
+                                    <div className="space-y-1.5">
+                                        <span className="text-[9px] text-[var(--text-muted)] block tracking-wider uppercase">{t.icoPresetLabel}</span>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <button
+                                                onClick={() => {
+                                                    setIcoSizes([16, 32, 48, 256]);
+                                                    setIcoUseFaviconName(false);
+                                                }}
+                                                className={`py-1.5 text-[10px] tracking-wider transition-all rounded-sm border ${icoSizes.length === 4 && [16, 32, 48, 256].every(s => icoSizes.includes(s)) ? 'bg-[var(--theme-accent-sub)]/20 border-[var(--theme-accent)] text-[var(--theme-accent)]' : 'bg-[var(--bg-deep)] border-[var(--border-color)] text-[var(--text-secondary)] hover:border-[var(--theme-accent-sub)]'}`}
+                                            >
+                                                {t.icoPresetDesktop}
+                                            </button>
+                                            <button
+                                                onClick={() => {
+                                                    setIcoSizes([16, 32, 48]);
+                                                    setIcoUseFaviconName(true);
+                                                }}
+                                                className={`py-1.5 text-[10px] tracking-wider transition-all rounded-sm border ${icoSizes.length === 3 && [16, 32, 48].every(s => icoSizes.includes(s)) && !icoSizes.includes(256) ? 'bg-[var(--theme-accent-sub)]/20 border-[var(--theme-accent)] text-[var(--theme-accent)]' : 'bg-[var(--bg-deep)] border-[var(--border-color)] text-[var(--text-secondary)] hover:border-[var(--theme-accent-sub)]'}`}
+                                            >
+                                                {t.icoPresetFavicon}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <span className="text-[9px] text-[var(--text-muted)] block tracking-wider uppercase">{t.icoSizesLabel}</span>
+                                        <div className="grid grid-cols-4 gap-1.5">
+                                            {[16, 32, 48, 256].map(size => {
+                                                const active = icoSizes.includes(size);
+                                                return (
+                                                    <button
+                                                        key={size}
+                                                        onClick={() => {
+                                                            setIcoSizes(prev => {
+                                                                if (prev.includes(size)) {
+                                                                    return prev.length > 1 ? prev.filter(s => s !== size) : prev;
+                                                                }
+                                                                return [...prev, size].sort((a, b) => a - b);
+                                                            });
+                                                        }}
+                                                        className={`py-1.5 text-[10px] tracking-wider transition-all rounded-sm border ${active ? 'bg-[var(--theme-accent-sub)]/20 border-[var(--theme-accent)] text-[var(--theme-accent)]' : 'bg-[var(--bg-deep)] border-[var(--border-color)] text-[var(--text-secondary)] hover:border-[var(--theme-accent-sub)]'}`}
+                                                    >
+                                                        {size}px
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <span className="text-[9px] text-[var(--text-muted)] block tracking-wider uppercase">{t.icoFitLabel}</span>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            {[
+                                                { id: 'contain', label: t.icoFitContain },
+                                                { id: 'cover', label: t.icoFitCover }
+                                            ].map(mode => (
+                                                <button
+                                                    key={mode.id}
+                                                    onClick={() => setIcoFitMode(mode.id as 'contain' | 'cover')}
+                                                    className={`py-1.5 text-[10px] tracking-wider transition-all rounded-sm border ${icoFitMode === mode.id ? 'bg-[var(--theme-accent-sub)]/20 border-[var(--theme-accent)] text-[var(--theme-accent)]' : 'bg-[var(--bg-deep)] border-[var(--border-color)] text-[var(--text-secondary)] hover:border-[var(--theme-accent-sub)]'}`}
+                                                >
+                                                    {mode.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <label className="flex items-center gap-2 cursor-pointer pt-1">
+                                        <input
+                                            type="checkbox"
+                                            checked={icoUseFaviconName}
+                                            onChange={(e) => setIcoUseFaviconName(e.target.checked)}
+                                            className="accent-[var(--theme-accent)] cursor-pointer w-3.5 h-3.5"
+                                        />
+                                        <span className="text-[10px] text-[var(--text-secondary)] tracking-wider">{t.icoFaviconNameLabel}</span>
+                                    </label>
+                                </div>
                             )}
                         </div>
                     </details>
 
                     {/* Compression Accordion */}
-                    <details open={accCompress} onToggle={(e: any) => setAccCompress(e.target.open)} className={`group bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-sm transition-opacity duration-300 ${outputFormat === 'image/png' ? 'opacity-40' : ''}`}>
+                    <details open={accCompress} onToggle={(e: any) => setAccCompress(e.target.open)} className={`group bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-sm transition-opacity duration-300 ${outputFormat === 'image/png' || outputFormat === 'image/x-icon' ? 'opacity-40' : ''}`}>
                         <summary className="p-3 bg-[var(--bg-deep)] border-b border-[var(--border-color)] cursor-pointer list-none [&::-webkit-details-marker]:hidden flex justify-between items-center text-[10px] tracking-widest text-[var(--text-secondary)] group-open:text-[var(--theme-accent)] transition-colors hover:bg-[var(--bg-hover)]">
                             <div className="flex items-baseline">
                                 <span className="uppercase font-bold">02. COMPRESSION</span>
@@ -2681,7 +2964,7 @@ export default function App() {
                             </div>
                             <ChevronLeft size={14} className="group-open:-rotate-90 transition-transform text-[var(--text-muted)] group-open:text-[var(--theme-accent)]" />
                         </summary>
-                        <div className={`p-4 space-y-3 ${outputFormat === 'image/png' ? 'pointer-events-none' : ''}`}>
+                        <div className={`p-4 space-y-3 ${outputFormat === 'image/png' || outputFormat === 'image/x-icon' ? 'pointer-events-none' : ''}`}>
                             <div className="flex items-baseline justify-between">
                                 <span className="text-[9px] text-[var(--text-secondary)] tracking-wider uppercase">{t.qualityLevel}</span>
                                 <span className="text-[12px] text-[var(--theme-accent)] font-bold">{Math.round(quality * 100)}%</span>
@@ -2701,8 +2984,8 @@ export default function App() {
                                  style={{ width: `${quality * 100}%` }}
                                ></div>
                             </div>
-                            {outputFormat === 'image/png' && (
-                                <p className="text-[9px] text-[#E53E3E] mt-1">{t.pngNoCompressNotice}</p>
+                            {(outputFormat === 'image/png' || outputFormat === 'image/x-icon') && (
+                                <p className="text-[9px] text-[#E53E3E] mt-1">{outputFormat === 'image/x-icon' ? t.icoNoCompressNotice : t.pngNoCompressNotice}</p>
                             )}
                         </div>
                     </details>
@@ -2741,14 +3024,14 @@ export default function App() {
                     </details>
 
                     {/* Resize Matrix Accordion */}
-                    <details open={accResize} onToggle={(e: any) => setAccResize(e.target.open)} className="group bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-sm">
+                    <details open={accResize} onToggle={(e: any) => setAccResize(e.target.open)} className={`group bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-sm transition-opacity duration-300 ${outputFormat === 'image/x-icon' ? 'opacity-40' : ''}`}>
                         <summary className="p-3 bg-[var(--bg-deep)] border-b border-[var(--border-color)] cursor-pointer list-none [&::-webkit-details-marker]:hidden flex justify-between items-center text-[10px] tracking-widest text-[var(--text-secondary)] group-open:text-[var(--theme-accent)] transition-colors hover:bg-[var(--bg-hover)]">
                             <div className="flex items-center">
                                 <span className="uppercase font-bold">04. RESIZE</span>
                                 <span className="text-[9px] opacity-70 font-normal ml-3 hidden sm:inline">{t.resizeHeader}</span>
                             </div>
                             <div className="flex items-center gap-4">
-                                {resizeMode !== 'none' && (
+                                {resizeMode !== 'none' && outputFormat !== 'image/x-icon' && (
                                     <button 
                                         onClick={(e) => { 
                                             e.preventDefault(); 
@@ -2766,7 +3049,7 @@ export default function App() {
                                 <ChevronLeft size={14} className="group-open:-rotate-90 transition-transform text-[var(--text-muted)] group-open:text-[var(--theme-accent)]" />
                             </div>
                         </summary>
-                        <div className="p-4 space-y-4">
+                        <div className={`p-4 space-y-4 ${outputFormat === 'image/x-icon' ? 'pointer-events-none' : ''}`}>
                             <div className="grid grid-cols-3 gap-2">
                                 {[
                                   { id: 'none', label: t.resizeNone },
@@ -2818,8 +3101,11 @@ export default function App() {
                                     </div>
                                 </div>
                             )}
-                            {resizeMode !== 'none' && (
+                            {resizeMode !== 'none' && outputFormat !== 'image/x-icon' && (
                                 <p className="text-[9px] text-[var(--theme-accent-sub)] mt-1 text-right">{t.resizeIgnoreAspectNotice}</p>
+                            )}
+                            {outputFormat === 'image/x-icon' && (
+                                <p className="text-[9px] text-[#E53E3E] mt-1">{t.icoResizeNotice}</p>
                             )}
                         </div>
                     </details>

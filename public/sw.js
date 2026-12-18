@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solid-image-engine-v2';
+const CACHE_NAME = 'solid-image-engine-v3';
 const urlsToCache = [
   './',
   './index.html',

@@ -47,6 +47,16 @@ const translations = {
     imageCompress: "画像の圧縮",
     qualityLevel: "QUALITY LEVEL / 圧縮品質",
     pngNoCompressNotice: "※ PNG形式では圧縮率を指定できません。",
+    icoNoCompressNotice: "※ ICO形式では圧縮率を指定できません。",
+    icoPresetLabel: "用途プリセット",
+    icoPresetDesktop: "デスクトップ用 (16-256)",
+    icoPresetFavicon: "軽量FAVICON (16/32/48)",
+    icoSizesLabel: "収録サイズ (複数同梱 / PX)",
+    icoFitLabel: "1:1 正方形収め方",
+    icoFitContain: "余白透過 (全体収め)",
+    icoFitCover: "中央クロップ (1:1)",
+    icoFaviconNameLabel: "ファイル名を「favicon.ico」にして出力",
+    icoResizeNotice: "※ ICO出力時は収録サイズ(1:1)で生成されるため無効です。",
     
     // Adjust Tab
     adjustHeader: "露出・彩度・自由切り抜き",
@@ -68,7 +78,7 @@ const translations = {
     
     // Effects Tab
     effectsHeader: "特殊効果",
-    transparencySetting: "指定色を透過 (PNG/WEBP限定)",
+    transparencySetting: "指定色を透過 (PNG/WEBP/ICO限定)",
     targetColor: "TARGET COLOR / 透過色",
     colorPickerTitle: "カラーピッカーを開く（またはスポイトを使用）",
     extractFromImage: "画像から抽出",
@@ -179,6 +189,16 @@ const translations = {
     imageCompress: "Image Compression",
     qualityLevel: "QUALITY LEVEL",
     pngNoCompressNotice: "* Compression quality cannot be adjusted for PNG format.",
+    icoNoCompressNotice: "* Compression quality cannot be adjusted for ICO format.",
+    icoPresetLabel: "PURPOSE PRESET",
+    icoPresetDesktop: "DESKTOP (16-256)",
+    icoPresetFavicon: "FAVICON (16/32/48)",
+    icoSizesLabel: "ICON SIZES (MULTI-RES / PX)",
+    icoFitLabel: "1:1 SQUARE FIT",
+    icoFitContain: "Contain (Alpha Pad)",
+    icoFitCover: "Cover (Center Crop)",
+    icoFaviconNameLabel: "Output filename as \"favicon.ico\"",
+    icoResizeNotice: "* Disabled for ICO output (uses selected 1:1 icon sizes).",
     
     // Adjust Tab
     adjustHeader: "Exposure, Saturation, Crop",
@@ -200,7 +220,7 @@ const translations = {
     
     // Effects Tab
     effectsHeader: "Special Effects",
-    transparencySetting: "Remove Specific Color (PNG/WEBP only)",
+    transparencySetting: "Remove Specific Color (PNG/WEBP/ICO only)",
     targetColor: "TARGET COLOR",
     colorPickerTitle: "Open color picker (or use eyedropper)",
     extractFromImage: "Pick from Image",
